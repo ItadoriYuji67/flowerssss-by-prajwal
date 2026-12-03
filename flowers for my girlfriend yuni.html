@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>roses for yuni</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Great+Vibes&display=swap" rel="stylesheet">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+
+/* the little message in the corner */
+.love{
+  position:fixed;right:clamp(16px,3vw,44px);bottom:clamp(14px,3vh,38px);
+  text-align:right;pointer-events:none;user-select:none;
+  font-family:'Great Vibes','Brush Script MT',cursive;font-size:clamp(20px,2.6vw,36px);
+  color:#ffd6e3;letter-spacing:.02em;
+  text-shadow:0 0 6px rgba(255,120,160,.75),0 0 18px rgba(255,60,120,.55),0 0 36px rgba(220,30,90,.4);
+  opacity:0;
+  animation:fadeIn 2.4s ease .8s forwards, pulse 4s ease-in-out 3s infinite;
+}
+.love .nm{
+  background:linear-gradient(90deg,#ffd0de,#ff6f9b,#ffe3ec,#ff6f9b,#ffd0de);background-size:200% 100%;
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+  animation:shine 5s linear infinite;filter:drop-shadow(0 0 8px rgba(255,80,130,.7));
+}
+.love .hrt{display:inline-block;color:#ff3d73;margin-left:.15em;animation:beat 1.6s ease-in-out infinite;text-shadow:0 0 12px rgba(255,40,100,.9)}
+
+#gyroHint{
+  position:fixed;left:50%;top:max(14px,env(safe-area-inset-top));transform:translateX(-50%);
+  font:500 13px/1 system-ui,sans-serif;color:#ffd6e3;letter-spacing:.06em;
+  padding:9px 16px;border-radius:999px;
+  background:rgba(255,80,130,.16);border:1px solid rgba(255,140,180,.4);box-shadow:0 0 18px rgba(255,60,120,.35);
+  pointer-events:none;animation:pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes fadeIn{from{opacity:0;transform:translateY(12px);filter:blur(6px)}to{opacity:1;transform:none;filter:none}}
+@keyframes pulse{0%,100%{opacity:.88}50%{opacity:1}}
+@keyframes shine{to{background-position:200% 0}}
+@keyframes beat{0%,100%{transform:scale(1)}15%{transform:scale(1.3)}30%{transform:scale(1)}45%{transform:scale(1.2)}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="love">I Love You More Than Anything, <span class="nm">Yuni</span> <span class="hrt">&#10084;</span></div>
+
+<script>
+// for yuni <3
+// it's all just points. half the numbers in here i fiddled with until it looked nice so dont read into them
+
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl', {antialias:true, alpha:false, preserveDrawingBuffer:true});
+const TAU = Math.PI*2;
+
+// seeded so the roses come out the same every time (it's valentines day lol)
+let seed = 20240214;
+function rand(){
+  seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+  let t = Math.imul(seed ^ seed>>>15, 1|seed);
+  t = t + Math.imul(t ^ t>>>7, 61|t) ^ t;
+  return ((t ^ t>>>14) >>> 0) / 4294967296;
+}
+function rr(a,b){ return a + rand()*(b-a) }
+function clamp(v,a=0,b=1){ return v<a?a : v>b?b : v }
+function smooth(a,b,x){ x=clamp((x-a)/(b-a)); return x*x*(3-2*x) }
+function blend(a,b,t){ return [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t, a[2]+(b[2]-a[2])*t] }
+function norm(v){ const l=Math.hypot(v[0],v[1],v[2])||1; return [v[0]/l, v[1]/l, v[2]/l] }
+function cross(a,b){ return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]] }
+function dot(a,b){ return a[0]*b[0]+a[1]*b[1]+a[2]*b[2] }
+function minus(a,b){ return [a[0]-b[0], a[1]-b[1], a[2]-b[2]] }
+
+const sun = norm([-0.35, 0.55, 0.78]);   // light comes from top left-ish
+const halfVec = norm([sun[0], sun[1], sun[2]+1]);
+
+let pts = [], fuzz = [];
+// x y z, r g b, hair vec, seed, tip flag  (11 floats, dont forget when changing the stride!!)
+function push(arr,p,c,v,s,f){ arr.push(p[0],p[1],p[2], c[0],c[1],c[2], v[0],v[1],v[2], s, f) }
+
+// local frame so i can think in "flower space" (z = pointing out of the flower)
+function basis(center, axis){
+  const Z = norm(axis);
+  let X = cross([0,1,0], Z);
+  if(Math.hypot(X[0],X[1],X[2]) < 1e-3) X=[1,0,0];
+  X = norm(X);
+  const Y = cross(Z,X);
+  return {
+    to: p => [center[0]+X[0]*p[0]+Y[0]*p[1]+Z[0]*p[2], center[1]+X[1]*p[0]+Y[1]*p[1]+Z[1]*p[2], center[2]+X[2]*p[0]+Y[2]*p[1]+Z[2]*p[2]],
+    dir: p => [X[0]*p[0]+Y[0]*p[1]+Z[0]*p[2], X[1]*p[0]+Y[1]*p[1]+Z[1]*p[2], X[2]*p[0]+Y[2]*p[1]+Z[2]*p[2]]
+  };
+}
+
+/* leaf shape. originally wrote this for lilies (v1 was lilies, she said roses tho) - leaves still use it */
+function leafShape(o){
+  const N = 140, R = new Float32Array(N+1), Z = new Float32Array(N+1), A = new Float32Array(N+1);
+  let r = 0.03*o.L, z = 0;
+  for(let i=0;i<=N;i++){
+    const u=i/N, ph=o.phi0 + o.a1*u + o.a2*u*u*u;
+    R[i]=r; Z[i]=z; A[i]=ph;
+    r += Math.sin(ph)*o.L/N; z += Math.cos(ph)*o.L/N;
+  }
+  const ca = Math.cos(o.az), sa = Math.sin(o.az);
+  const wid = u => o.W * Math.pow(Math.sin(Math.PI*Math.pow(clamp(u),0.78)), 0.72);
+  function at(u,v){
+    const uc = clamp(u), f = uc*N, i = Math.min(N-1, f|0), t = f-i;
+    const r0 = R[i]+(R[i+1]-R[i])*t, z0 = Z[i]+(Z[i+1]-Z[i])*t, ph = A[i]+(A[i+1]-A[i])*t;
+    const w = wid(uc), nr = -Math.cos(ph), nz = Math.sin(ph);
+    const tw = o.tw*uc, ct = Math.cos(tw), st = Math.sin(tw);
+    // wavy edges + the crease down the middle
+    const off = w * (-o.k*v*v
+      + o.ruf*Math.sin(uc*o.fr + o.ph + v*1.3)*v*v*smooth(0.15,0.6,uc)
+      + o.ruf*0.5*Math.sin(uc*o.fr*2.3 + o.ph*2 - v*2)*Math.abs(v)*v*v*uc
+      - 0.10*Math.exp(-(v*v)/0.02));
+    const side = v*w*ct - off*st, up = v*w*st + off*ct;
+    const rad = r0 + nr*up, zl = z0 + nz*up, tg = side + o.bend*uc*uc*o.L;
+    return [ca*rad - sa*tg, sa*rad + ca*tg, zl];
+  }
+  function inner(u){ const i=Math.round(clamp(u)*N), ph=A[i]; return [-Math.cos(ph)*ca, -Math.cos(ph)*sa, Math.sin(ph)] }
+  return {at, wid, inner};
+}
+
+function leafDots(fr, o, n, nh){
+  const S = leafShape(o);
+  for(let i=0;i<n;i++){
+    const u = Math.pow(rand(),0.85), v = rr(-1,1);
+    const p = S.at(u,v), e = 0.004;
+    let nl = norm(cross(minus(S.at(u+e,v),p), minus(S.at(u,v+e),p)));
+    if(dot(nl, S.inner(u)) < 0) nl = [-nl[0],-nl[1],-nl[2]];
+    let nrm = fr.dir(nl);
+    if(nrm[2] < 0) nrm = [-nrm[0],-nrm[1],-nrm[2]];
+    let c = blend([0.10,0.26,0.08],[0.32,0.52,0.18], 0.25 + 0.5*rand()*u);
+    if(Math.abs(v) < 0.06) c = blend(c,[0.32,0.52,0.18],0.6); // middle vein
+    const d = Math.max(0, dot(nrm,sun));
+    let sh = (0.36+0.8*d)*(0.55+0.45*smooth(0,0.3,u))*(0.84+0.3*rand());
+    if(rand() < 0.04) sh *= 1.5;
+    push(pts, fr.to(p), [Math.min(1,c[0]*sh),Math.min(1,c[1]*sh),Math.min(1,c[2]*sh)], [0,0,0], rand(), 0);
+  }
+  // tiny hairs on the edges
+  for(let i=0;i<nh;i++){
+    const u = 0.06 + 0.94*Math.pow(rand(),0.8), v = rand()<0.5 ? -1 : 1;
+    const p = S.at(u,v), q = S.at(Math.min(1.02, u + 0.03*rr(-1,2)), v*1.3);
+    let d = norm(minus(q,p));
+    d = norm([d[0]+rr(-.45,.45), d[1]+rr(-.45,.45), d[2]+rr(-.45,.45)]);
+    const len = o.L * rr(0.025,0.075) * (rand()<0.08 ? 2.2 : 1) * 0.6;
+    const wp = fr.to(p), V = fr.dir(d).map(x=>x*len), sd = rand();
+    push(fuzz, wp, [0.45,0.6,0.3], V, sd, 0);
+    push(fuzz, wp, [0.7,0.8,0.55], V, sd, 1);
+  }
+}
+
+// colours go dark in the middle -> tip colour at the edge
+const roseCols = {
+  pink:  {dark:[0.50,0.04,0.20], main:[0.80,0.14,0.36], lite:[0.96,0.40,0.58], tip:[1.00,0.80,0.88]},
+  red:   {dark:[0.26,0.00,0.06], main:[0.58,0.02,0.13], lite:[0.86,0.07,0.22], tip:[0.99,0.36,0.46]},
+  peach: {dark:[0.55,0.07,0.12], main:[0.92,0.30,0.28], lite:[1.00,0.58,0.46], tip:[1.00,0.88,0.78]},
+  dead:  {dark:[0.30,0.12,0.10], main:[0.55,0.30,0.22], lite:[0.76,0.46,0.40], tip:[0.90,0.76,0.50]} // the dried one
+};
+
+/* rose petal. trick is it wraps AROUND the middle instead of being flat, thats what gives you the cup shape.
+   took forever to figure that out */
+function roseShape(o){
+  const N = 70, R = new Float32Array(N+1), Z = new Float32Array(N+1), Lr = o.Lr;
+  const phiAt = u => o.phi0 + o.a1*u + o.a2*u*u*u;
+  let r = o.rb, z = o.zb, rmax = 0;
+  for(let i=0;i<=N;i++){
+    R[i]=r; Z[i]=z; if(r>rmax) rmax=r;
+    const ph = phiAt(i/N);
+    r = Math.max(o.rmin, r + Math.sin(ph)*o.L/N);
+    z += Math.cos(ph)*o.L/N;
+  }
+  const wid = u => {
+    u = clamp(u);
+    const b = Math.pow(clamp(u/0.3),0.5), e = Math.pow(Math.max(0,(u-0.6)/0.4),2.4);
+    return (o.wmin + (1-o.wmin)*b) * Math.sqrt(Math.max(0,1-e));
+  };
+  const ang = (u,v) => o.az + v*o.span*wid(u);
+  function radAt(u){ const f=clamp(u)*N, i=Math.min(N-1,f|0), t=f-i; return R[i]+(R[i+1]-R[i])*t }
+  function at(u,v){
+    const uc = clamp(u), f = uc*N, i = Math.min(N-1, f|0), t = f-i;
+    const r0 = R[i]+(R[i+1]-R[i])*t, z0 = Z[i]+(Z[i+1]-Z[i])*t;
+    const av = Math.abs(v);
+    const flare = o.edge * Math.pow(av,2.2) * uc*uc * Lr;
+    const ruf = o.ruf * Lr * Math.sin(uc*o.fr + o.ph + v*2.5) * v*v * smooth(0.45,1,uc);
+    const rad = Math.max(o.rmin, r0 + flare + ruf);
+    const zl = z0 + o.ruf*Lr*0.8 * Math.sin(uc*o.fr*0.7 + o.ph*1.7 - v*1.8) * uc*uc * av;
+    const a = ang(uc,v);
+    return [rad*Math.cos(a), rad*Math.sin(a), zl];
+  }
+  // rough area so bigger petals get more dots
+  let area = 0;
+  for(let i=0;i<N;i++) area += (o.L/N) * 2*o.span*wid(i/N) * Math.max(R[i], 0.02*Lr);
+  return {at, wid, phiAt, ang, radAt, rmax:Math.max(rmax,1e-4), area};
+}
+
+function pointOn(S,u,v){
+  const e = 0.004, p = S.at(u,v);
+  let nl = norm(cross(minus(S.at(u+e,v),p), minus(S.at(u,v+e),p)));
+  const a = S.ang(u,v), ph = S.phiAt(clamp(u));
+  const ref = [-Math.cos(ph)*Math.cos(a), -Math.cos(ph)*Math.sin(a), Math.sin(ph)];
+  if(dot(nl,ref) < 0) nl = [-nl[0],-nl[1],-nl[2]];
+  return {p, nl};
+}
+
+function petalDots(fr, S, o, kind, col, n, nh, t01){
+  const Lr = o.Lr, isSep = kind==='sepal', dead = kind==='wilt';
+  for(let i=0;i<n;i++){
+    let u = 0.5, tries = 0;
+    do { u = Math.min(0.99, Math.pow(rand(),0.9)); tries++; }
+    while(rand() > S.wid(u) * Math.max(0.2, S.radAt(u)/S.rmax) && tries < 24);
+    const v = rr(-1,1), av = Math.abs(v);
+    const got = pointOn(S,u,v), P = got.p;
+    let nrm = fr.dir(got.nl);
+    const wp = fr.to(P);
+    const front = nrm[2] > 0;
+    if(!front) nrm = [-nrm[0],-nrm[1],-nrm[2]];
+
+    let c;
+    if(isSep){
+      c = blend([0.10,0.28,0.07],[0.42,0.60,0.20], clamp(u*0.8 + rand()*0.2));
+      if(av < 0.08) c = blend(c,[0.6,0.75,0.35],0.5);
+    } else if(front || dead){
+      c = blend(col.dark, col.main, smooth(0,0.35,u));
+      c = blend(c, col.lite, smooth(0.25,0.8,u));
+      c = blend(c, col.tip, clamp(smooth(0.82,1,u)*0.75 + smooth(0.78,1,av)*0.45*smooth(0.3,0.9,u)));
+      if(dead) c = blend(c,[0.35,0.2,0.1], smooth(0.7,1,u)*0.5 + 0.15*Math.sin(u*9+v*3));
+      const vein = 0.93 + 0.07*Math.sin(v*S.wid(u)*70 + o.ph);
+      c = [c[0]*vein, c[1]*vein, c[2]*vein];
+    } else {
+      // back side of the petal, a bit lighter
+      c = blend(col.lite, col.tip, 0.45);
+      c = blend(c, col.main, 0.25*(1-smooth(0,0.6,u)));
+      c = [c[0]*0.9, c[1]*0.9, c[2]*0.9];
+    }
+    if(!isSep){ const tn=o.tint; c=[c[0]*(1+tn), c[1]*(1+tn*0.5), c[2]*(1+tn*0.8)] }
+
+    // fake ambient occlusion, inner petals darker. not physically anything, just looks right
+    const rad = Math.hypot(P[0],P[1]);
+    const ao = isSep ? 0.75+0.25*u
+      : (0.50+0.50*smooth(0,0.8,t01)) * (0.40+0.60*smooth(0,0.55,u)) * (0.50+0.50*smooth(0.02,0.42, P[2]/Lr + 0.35*rad/Lr));
+    const d = Math.max(0, dot(nrm,sun));
+    const spec = isSep ? 0 : Math.pow(Math.max(0,dot(nrm,halfVec)),22) * 0.34 * (front?1:0.3);
+    const rim = isSep ? 0 : Math.pow(1-Math.max(0,nrm[2]),3) * 0.20;
+    const glow = isSep ? 0 : smooth(0.72,1,u) * 0.14 * (0.4+d);
+    let sh = (0.30+0.90*d) * ao * (0.88+0.24*rand());
+    if(rand() < 0.04) sh *= 1.4;
+    const ec = isSep ? c : col.tip, mc = isSep ? c : col.lite;
+    c = [Math.min(1, c[0]*sh + spec + rim*mc[0]*ao + glow*ec[0]),
+         Math.min(1, c[1]*sh + spec*0.85 + rim*mc[1]*ao + glow*ec[1]*0.8),
+         Math.min(1, c[2]*sh + spec*0.9 + rim*mc[2]*ao + glow*ec[2]*0.85)];
+    if(!isSep && front && u>0.25 && rand() < 0.0035) c = [0.95,0.98,1.0]; // "dew drops" kinda
+    push(pts, wp, c, [0,0,0], rand(), 0);
+  }
+  for(let i=0;i<nh;i++){
+    const u = Math.min(0.99, 0.35 + 0.64*rand()), v = rr(-1,1);
+    const got = pointOn(S,u,v);
+    let nrm = fr.dir(got.nl);
+    if(nrm[2]<0 && !dead) nrm=[-nrm[0],-nrm[1],-nrm[2]];
+    const d = norm([nrm[0]+rr(-.6,.6), nrm[1]+rr(-.6,.6), nrm[2]+rr(-.6,.6)]);
+    const len = o.L * rr(0.03,0.08) * (rand()<0.05 ? 1.8 : 1);
+    const wp = fr.to(got.p), V = d.map(x=>x*len), sd = rand();
+    const bc = isSep ? [0.45,0.6,0.3] : blend(col.lite,[1,0.9,0.93],0.35);
+    const tc = isSep ? [0.75,0.85,0.6] : [1,0.94,0.96];
+    push(fuzz, wp, bc, V, sd, 0);
+    push(fuzz, wp, tc, V, sd, 1);
+  }
+}
+
+function rose(center, axis, L, opt){
+  opt = opt || {};
+  const fr = basis(center, axis), dead = !!opt.dead, col = opt.col || roseCols.pink;
+  const nPetals = dead ? 24 : 40, spin = rr(0,TAU), openAmt = dead ? 0.3 : 0;
+  const kind = dead ? 'wilt' : 'rose';
+
+  // green bits underneath (sepals apparently, had to google it)
+  for(let i=0;i<5;i++){
+    const o = {L:L*0.42*rr(0.9,1.1), Lr:L, rb:0.06*L, zb:-0.01*L, rmin:0.01*L,
+      phi0:(dead?1.9:1.7)+rr(-0.1,0.1), a1:0.5, a2:0.5, span:0.45, az:spin + i*TAU/5 + rr(-.1,.1),
+      edge:0.02, ruf:0.01, fr:8, ph:rr(0,TAU), wmin:0.35};
+    petalDots(fr, roseShape(o), o, 'sepal', col, 1800, 70, 1);
+  }
+
+  // green blob where flower meets stem
+  for(let i=0;i<2600;i++){
+    const th = rr(0,TAU), cz = rr(-1,1), sr = Math.sqrt(1-cz*cz);
+    const nx = sr*Math.cos(th), ny = sr*Math.sin(th);
+    const p = [0.09*L*nx, 0.09*L*ny, -0.04*L + 0.1*L*cz*(cz>0?0.5:1)];
+    const nrm = fr.dir(norm([nx,ny,cz]));
+    const sh = (0.3 + 0.8*Math.max(0,dot(nrm,sun))) * rr(0.85,1.15);
+    push(pts, fr.to(p), [0.25*sh,0.45*sh,0.14*sh], [0,0,0], rand(), 0);
+  }
+
+  // petals go round in a spiral (golden angle-ish = 2.39996), tight ones in the middle
+  const list = [];
+  let areaSum = 0;
+  for(let k=0;k<nPetals;k++){
+    const t = k/(nPetals-1);
+    const o = {L:L*(0.24+0.26*Math.pow(t,0.8))*rr(0.94,1.06), Lr:L,
+      rb:L*(0.07 - 0.025*t + 0.105*Math.pow(t,1.1)), zb:L*0.16*Math.pow(1-t,1.2), rmin:0.015*L,
+      phi0:0.18 + 0.5*Math.pow(t,1.3) + openAmt*t + rr(-0.05,0.05),
+      a1:0.10 + 0.30*t, a2:-1.2 + 2.4*Math.pow(t,0.9) + openAmt*1.3*t,
+      span:1.55 - 0.85*Math.pow(t,0.8), az:spin + k*2.39996 + rr(-0.08,0.08),
+      edge:0.02 + 0.10*Math.pow(t,1.5), ruf:0.006 + 0.018*t, fr:rr(7,12), ph:rr(0,TAU), wmin:0.45,
+      tint:rr(-0.07,0.07)};
+    const S = roseShape(o);
+    list.push({o,S,t});
+    areaSum += S.area;
+  }
+  const dens = (dead ? 46000 : 120000) / areaSum;
+  for(const s of list) petalDots(fr, s.S, s.o, kind, col, Math.max(350, s.S.area*dens|0), dead?25:45, s.t);
+
+  // sparkly stuff floating around it
+  if(!dead) for(let i=0;i<450;i++){
+    const th = rr(0,TAU), r = L*rr(0.25,0.95)*Math.sqrt(rand()), z = L*rr(0.1,0.95), g = rr(0.7,1);
+    push(pts, fr.to([r*Math.cos(th), r*Math.sin(th), z]), [g,g*0.88,g*0.55], [0,0,0], rand(), 0);
+  }
+}
+
+function leaf(origin, axis, az, L){
+  leafDots(basis(origin,axis),
+    {L, W:L*0.13, az, phi0:rr(0.9,1.3), a1:rr(0.2,0.6), a2:rr(0,0.5), tw:rr(-.5,.5), bend:rr(-.1,.1), k:0.5, ruf:0.05, fr:9, ph:rr(0,TAU)},
+    6500, 160);
+}
+
+function bud(center, axis, L){
+  const fr = basis(center, axis);
+  for(let i=0;i<9000;i++){
+    const s = rand(), th = rr(0,TAU), rib = Math.cos(3*th);
+    const rad = 0.17*L * Math.pow(Math.sin(Math.PI*Math.pow(s,0.72)),0.8) * (1 + 0.1*rib);
+    const p = fr.to([rad*Math.cos(th), rad*Math.sin(th), s*L]);
+    let nrm = fr.dir(norm([Math.cos(th), Math.sin(th), 0.25 - s*0.5]));
+    if(nrm[2]<0) nrm=nrm.map(x=>-x);
+    let c = blend([0.28,0.46,0.14],[0.88,0.84,0.3], smooth(0.05,0.55,s));
+    c = blend(c, [0.86,0.14,0.30], smooth(0.4,0.95,s)*0.85); // pink tip otherwise it looked like a lemon
+    if(rib < -0.75) c = blend(c,[0.3,0.4,0.1],0.6);
+    const sh = (0.3 + 0.8*Math.max(0, dot(nrm,sun))) * rr(0.85,1.15);
+    push(pts, p, c.map(x=>Math.min(1,x*sh)), [0,0,0], rand(), 0);
+    if(i % 22 === 0){
+      const d = fr.dir(norm([Math.cos(th)+rr(-.4,.4), Math.sin(th)+rr(-.4,.4), rr(-.3,.5)])).map(x=>x*L*rr(0.02,0.05));
+      const sd = rand();
+      push(fuzz,p,[0.9,0.88,0.5],d,sd,0);
+      push(fuzz,p,[1,1,0.85],d,sd,1);
+    }
+  }
+}
+
+// quadratic bezier tube basically
+function stem(a, ctrl, b, r){
+  for(let i=0;i<4200;i++){
+    const t = rand(), m = 1-t, th = rr(0,TAU);
+    const c = [0,1,2].map(q => m*m*a[q] + 2*m*t*ctrl[q] + t*t*b[q]);
+    const p = [c[0]+Math.cos(th)*r, c[1], c[2]+Math.sin(th)*r];
+    const sh = (0.25 + 0.75*Math.max(0, Math.cos(th)*sun[0] + Math.abs(Math.sin(th))*sun[2])) * rr(0.8,1.15);
+    push(pts, p, [0.22*sh,0.42*sh,0.13*sh], [0,0,0], rand(), 0);
+  }
+}
+
+// all positions eyeballed. might move them later (probably wont)
+const bottom = [0.12,-2.5,-0.35];
+function stemTo(c, a){
+  const ax = norm(a);
+  stem(c, [c[0]-ax[0]*0.7, c[1]-ax[1]*0.7-0.3, c[2]-ax[2]*0.7], bottom, 0.032);
+}
+
+stemTo([-0.52,0.80,0.00], [-0.72,0.28,0.63]);
+stemTo([0.52,0.18,0.28],  [0.30,0.02,0.95]);
+stemTo([-0.60,-0.85,0.12],[-0.42,-0.5,0.75]);
+stemTo([0.78,-0.8,-0.1],  [0.22,-0.95,0.2]);
+stemTo([0.34,1.2,-0.3],   [0.25,0.95,0.15]);
+
+leaf([0.05,0.75,-0.3],  [0.2,0.9,0.3],  0.3, 0.9);
+leaf([0.1,-0.2,-0.3],   [-0.1,0.9,0.3], 2.6, 0.85);
+leaf([0.2,-0.5,-0.35],  [0.5,0.7,0.3],  0.0, 0.95);
+leaf([0.1,-1.4,-0.3],   [-0.5,0.6,0.4], 3.3, 0.8);
+leaf([0.55,0.9,-0.4],   [0.6,0.6,0.2],  0.4, 0.7);
+
+bud([0.34,1.2,-0.3], [0.25,0.95,0.15], 0.72);
+
+// *1.05 because they were a tiny bit too small and i was lazy
+rose([0.78,-0.8,-0.1], [0.22,-0.95,0.2], 0.95*1.05, {dead:true, col:roseCols.dead});
+rose([-0.52,0.80,0.00], [-0.72,0.28,0.63], 1.15*1.05, {col:roseCols.pink});
+rose([0.52,0.18,0.28],  [0.30,0.02,0.95], 1.20*1.05, {col:roseCols.red});
+rose([-0.60,-0.85,0.12],[-0.42,-0.5,0.75], 1.18*1.05, {col:roseCols.peach});
+
+/* ---------- shaders ---------- */
+const VS = `
+attribute vec3 aPos, aCol, aVec; attribute vec2 aSF;
+uniform mat3 uR; uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair;
+varying vec4 vC;
+// makes everything sway a bit like its underwater
+vec3 wob(vec3 p, float t){
+  return vec3(
+    sin(p.y*1.9 + t*0.55) + 0.6*sin(p.z*3.1 + p.x*1.3 + t*0.37),
+    sin(p.x*2.2 + t*0.47 + 1.7) + 0.6*sin(p.z*2.7 - t*0.41 + p.y*0.9),
+    sin(p.x*2.9 + p.y*1.1 + t*0.43) + 0.6*sin(p.y*2.5 - t*0.52));
+}
+void main(){
+  float s = aSF.x, tip = aSF.y;
+  vec3 p = aPos;
+  p += 0.045 * wob(p, uT);
+  p += 0.012 * wob(p*3.7 + 4.0, uT*1.9);
+  p += 0.0035 * vec3(sin(uT*2.3 + s*90.0), cos(uT*2.9 + s*70.0), sin(uT*1.7 + s*50.0));
+  vec3 hv = aVec * uHair * (0.7 + 0.5*sin(uT*1.4 + s*40.0));
+  hv += length(aVec) * 0.4 * vec3(sin(uT*2.1 + s*61.0), cos(uT*1.7 + s*47.0), sin(uT*1.3 + s*29.0));
+  p += tip * hv;
+  vec3 q = uR * p;
+  float w = 6.0 - q.z;
+  gl_Position = vec4(q.x*uF/uAsp, (q.y + 0.22)*uF, (-q.z*0.15 - uBias)*w, w);
+  gl_PointSize = uPs * 6.0 / w;
+  vC = vec4(aCol, uAlpha * (1.0 - 0.45*tip));
+}`;
+const FS = `precision mediump float; varying vec4 vC; void main(){ gl_FragColor = vC; }`;
+
+function makeShader(type, src){
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src); gl.compileShader(s);
+  if(!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, makeShader(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, makeShader(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+
+const loc = {};
+['aPos','aCol','aVec','aSF'].forEach(n => loc[n] = gl.getAttribLocation(prog,n));
+const U = {};
+['uR','uT','uF','uAsp','uPs','uAlpha','uBias','uHair'].forEach(n => U[n] = gl.getUniformLocation(prog,n));
+
+function makeBuf(arr){
+  const b = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,b);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW);
+  return {b, n:arr.length/11};
+}
+const ptsBuf = makeBuf(pts), fuzzBuf = makeBuf(fuzz);
+function useBuf(o){
+  gl.bindBuffer(gl.ARRAY_BUFFER, o.b);
+  gl.enableVertexAttribArray(loc.aPos); gl.vertexAttribPointer(loc.aPos,3,gl.FLOAT,false,44,0);
+  gl.enableVertexAttribArray(loc.aCol); gl.vertexAttribPointer(loc.aCol,3,gl.FLOAT,false,44,12);
+  gl.enableVertexAttribArray(loc.aVec); gl.vertexAttribPointer(loc.aVec,3,gl.FLOAT,false,44,24);
+  gl.enableVertexAttribArray(loc.aSF);  gl.vertexAttribPointer(loc.aSF,2,gl.FLOAT,false,44,36);
+}
+
+let W, H;
+function onResize(){
+  const dpr = Math.min(window.devicePixelRatio||1, 2); // capped at 2 or her phone gets hot
+  W = innerWidth; H = innerHeight;
+  canvas.width = W*dpr; canvas.height = H*dpr;
+  gl.viewport(0,0,canvas.width,canvas.height);
+}
+addEventListener('resize', onResize);
+onResize();
+
+const mouse = {x:0, y:0, tx:0, ty:0};
+let gyro = false;
+addEventListener('pointermove', e => {
+  if(gyro) return;
+  mouse.tx = e.clientX/W*2-1;
+  mouse.ty = e.clientY/H*2-1;
+});
+
+// gyro stuff. android just works, iphone needs a tap first (thanks apple)
+let baseBeta = null;
+function tilt(e){
+  if(e.gamma==null || e.beta==null) return;
+  gyro = true;
+  const hint = document.getElementById('gyroHint');
+  if(hint) hint.remove();
+  const ang = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  let x = e.gamma, y = e.beta;
+  if(ang===90){ x=e.beta; y=-e.gamma; }
+  else if(ang===-90 || ang===270){ x=-e.beta; y=e.gamma; }
+  else if(ang===180){ x=-e.gamma; y=-e.beta; }
+  if(!baseBeta) baseBeta = clamp(y,20,70); // however she's holding it at the start = neutral
+  mouse.tx = clamp(x/30,-1,1);
+  mouse.ty = clamp((y-baseBeta)/30,-1,1);
+}
+function askGyro(){
+  if(!('DeviceOrientationEvent' in window)) return;
+  if(typeof DeviceOrientationEvent.requestPermission === 'function'){
+    DeviceOrientationEvent.requestPermission()
+      .then(r => { if(r==='granted') addEventListener('deviceorientation', tilt); })
+      .catch(()=>{});
+  } else {
+    addEventListener('deviceorientation', tilt);
+  }
+}
+if(('ontouchstart' in window || matchMedia('(pointer:coarse)').matches) && 'DeviceOrientationEvent' in window){
+  if(typeof DeviceOrientationEvent.requestPermission === 'function'){
+    const h = document.createElement('div');
+    h.id = 'gyroHint';
+    h.textContent = 'Tap to enable gyro';
+    document.body.appendChild(h);
+    const go = () => { askGyro(); removeEventListener('click', go); };
+    addEventListener('click', go);
+  } else askGyro();
+}
+
+let paused = false, t = 0, last = performance.now();
+addEventListener('keydown', e => { if(e.key===' '){ paused=!paused; e.preventDefault(); } }); // space = pause, for screenshots
+
+function tick(now){
+  const dt = Math.min(0.05, (now-last)/1000);
+  last = now;
+  if(!paused) t += dt;
+  mouse.x += (mouse.tx-mouse.x)*0.05;
+  mouse.y += (mouse.ty-mouse.y)*0.05;
+
+  const ay = Math.sin(t*0.23)*0.10 + mouse.x*0.28, ax = Math.sin(t*0.17+1)*0.04 + mouse.y*0.16;
+  const cy = Math.cos(ay), sy = Math.sin(ay), cx = Math.cos(ax), sx = Math.sin(ax);
+  const R = [cy, sx*sy, -cx*sy, 0, cx, sx, sy, -sx*cy, cx*cy]; // column major. dont ask me why it works like this
+  const asp = canvas.width/canvas.height;
+
+  gl.depthMask(true);
+  gl.clearColor(0,0,0,1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+
+  gl.uniformMatrix3fv(U.uR, false, R);
+  gl.uniform1f(U.uT, t);
+  gl.uniform1f(U.uAsp, asp);
+  gl.uniform1f(U.uF, Math.min(6/2.0, 6*asp/1.8));
+  gl.uniform1f(U.uPs, Math.max(1.6, Math.min(canvas.height, canvas.width*1.2)/900*2.3));
+  gl.uniform1f(U.uHair, 1.0 + 0.45*Math.sin(t*0.55));
+
+  // solid dots first
+  gl.disable(gl.BLEND);
+  gl.uniform1f(U.uAlpha, 1); gl.uniform1f(U.uBias, 0);
+  useBuf(ptsBuf);
+  gl.drawArrays(gl.POINTS, 0, ptsBuf.n);
+
+  // then the fuzz on top, see-through
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+  gl.uniform1f(U.uAlpha, 0.45); gl.uniform1f(U.uBias, 0.004);
+  useBuf(fuzzBuf);
+  gl.drawArrays(gl.LINES, 0, fuzzBuf.n);
+
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
